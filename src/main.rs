@@ -1,5 +1,5 @@
 use rand;
-use std::io::stdin;
+use std::{hint::unreachable_unchecked, io::{Write, stdin, stdout}};
 
 pub enum Commands {
     Roll(Roll),
@@ -8,56 +8,52 @@ pub enum Commands {
 
 /// > repeat
 /// or
-/// > XdX (+X) (ADV|DIS) (DCX)
-#[derive(Default, Clone, Copy)]
-pub struct Roll {
-    num: usize,
-    dice: usize,
-    modifier: isize,
-    dc: Option<usize>,
-    adv: Option<bool>,
-}
-
-struct RollResult {
-    die_rolls: Vec<usize>,
-    modifier: isize,
-    dc: Option<usize>,
-    adv: Option<bool>,
+/// > XdX (+X)
+/// or
+/// > check (ADV|DIS) (DCX) (+|-)X
+#[derive(Default, Debug, Clone, Copy)]
+pub enum Roll {
+    #[default]
+    Repeat,
+    // Yes the usize/isize here but u32 in Check is purposeful I want each to fit into
+    // one register
+    Dmg {
+        num: usize,
+        dice: usize,
+        modifier: isize,
+    },
+    Check {
+        adv: Option<bool>,
+        dc: Option<u32>,
+        modifier: Option<i32>,
+        num: Option<u32>,
+    },
 }
 
 impl Roll {
-    fn roll(&self) -> RollResult {
-        let mut res = Vec::with_capacity(self.num);
+    // Roll cannot be Roll::Repeat
+    // 
+    // I'm not maiking the function unsafe because I'm the only one
+    // using it and I'm only doing it once.
+    fn output_roll(&self) {
+        match self {
+            &Roll::Dmg { num, dice, modifier } => {
+                let mut sum = 0;
+                for i in 1..=num {
+                    let val = rand::random_range(1..=dice);
+                    println!("Roll {i}: {val}");
+                    sum += val;
+                }
 
-        for i in res.iter_mut() {
-            *i = rand::random_range(1..=self.dice);
-        }
-
-        RollResult {
-            die_rolls: res,
-            modifier: self.modifier,
-            dc: self.dc,
-            adv: self.adv,
-        }
-    }
-}
-
-impl RollResult {
-    fn calculate(&self) -> isize {
-        self.die_rolls.iter().sum::<usize>() as isize + self.modifier
-    }
-
-    fn check(&self) -> isize {
-        match self.adv {
-            Some(true) => {
-                *self.die_rolls.iter().max().unwrap() as isize + self.modifier
+                let total = sum as isize + modifier;
+                if modifier == 0 {
+                    println!("Total: {total}");
+                } else {
+                    println!("Total {sum}{modifier:+}: {total}");
+                }
             },
-            Some(false) => {
-                *self.die_rolls.iter().min().unwrap() as isize + self.modifier
-            },
-            None => {
-                self.die_rolls[0] as isize + self.modifier
-            },
+            &Roll::Check { adv, dc, modifier, num } => todo!(),
+            Roll::Repeat => unsafe { unreachable_unchecked() },
         }
     }
 }
@@ -67,22 +63,27 @@ fn main() {
     let mut prev: Option<Roll> = None;
 
     loop {
+        print!("> ");
+        stdout().flush().unwrap();
         match repl_loop(&mut input, &mut prev) {
             Some(roll) => {
-                let result = roll.roll();
-                // TODO: RollResult display
-                // How many successes/failures given a DC
-                println!("{}", result);
-                if roll.dice == 20 {
-                    println!("{}", result.check());
-                } else {
-                    println!("{}", result.calculate());
+                if matches!(roll, Roll::Repeat) {
+                    if prev.is_some() {
+                        prev.unwrap().output_roll();
+                    } else {
+                        println!("Cannot repeat previous roll");
+                    }
+                    continue;
                 }
+
+                roll.output_roll();
             }
             None => {
                 println!("Improperly formatted command. Try again")
             }
         }
+        input.clear();
+        println!();
     }
 }
 
@@ -91,36 +92,71 @@ fn repl_loop(input: &mut String, prev: &mut Option<Roll>) -> Option<Roll> {
         .read_line(input)
         .expect("If this don't work I can't fix it");
     if input.len() == 0 || input.contains("rep") {
-        return *prev;
+        return Some(Roll::Repeat);
     }
 
-    let mut input = input.split_whitespace();
+    let mut in_iter = input.split_whitespace();
+    if input.contains("check") {
+        // advance past the check
+        let _ = in_iter.next();
+        let mut adv = None;
+        let mut dc = None;
+        let mut modifier = None;
+        let mut num = None;
 
-    let (num, dice) =
-        input
-            .next()?
+        for arg in in_iter {
+            if arg.contains("DC") | arg.contains("dc") {
+                dc = Some(arg[2..].parse().ok()?);
+            }
+
+            if arg.contains("ADV") | arg.contains("adv") {
+                adv = Some(true);
+            }
+
+            if arg.contains("DIS") | arg.contains("dis") {
+                adv = Some(false);
+            }
+
+            if arg.contains("-") | arg.contains("+") {
+                modifier = Some(arg.parse().ok()?);
+            }
+
+            num = arg.parse().ok();
+        }
+
+        let roll = Roll::Check {
+            adv,
+            dc,
+            modifier,
+            num,
+        };
+
+        *prev = Some(roll);
+
+        Some(roll)
+    } else {
+        let (num, dice) = in_iter
+            .next().unwrap()
             .split_once('d')
-            .and_then(|val| match (val.0.parse(), val.1.parse()) {
-                (Ok(num), Ok(die)) => Some((num, die)),
-                _ => None,
+            .and_then(|val| {
+                match (val.0.parse(), val.1.parse()) {
+                    (Ok(num), Ok(die)) => Some((num, die)),
+                    _ => None,
+                }
             })?;
-    let modifier = input.next().and_then(|val| val.parse().ok()).unwrap_or(0);
-    let adv = input.next().and_then(|val| match val {
-        "ADV" | "adv" => Some(true),
-        "DIS" | "dis" => Some(false),
-        _ => None,
-    });
-    let dc = input.next().and_then(|val| val[2..].parse::<usize>().ok());
+        let modifier = in_iter
+            .next()
+            .and_then(|val| val.parse().ok())
+            .unwrap_or(0);
 
-    let roll = Roll {
-        num,
-        dice,
-        modifier,
-        dc,
-        adv,
-    };
+        let roll = Roll::Dmg {
+            num,
+            dice,
+            modifier,
+        };
 
-    *prev = Some(roll);
+        *prev = Some(roll);
 
-    Some(roll)
+        Some(roll)
+    }
 }
