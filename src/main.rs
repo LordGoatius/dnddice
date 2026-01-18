@@ -26,7 +26,7 @@ pub enum Roll {
         adv: Option<bool>,
         dc: Option<u32>,
         modifier: Option<i32>,
-        num: Option<u32>,
+        num: usize,
     },
 }
 
@@ -52,7 +52,52 @@ impl Roll {
                     println!("Total {sum}{modifier:+}: {total}");
                 }
             },
-            &Roll::Check { adv, dc, modifier, num } => todo!(),
+            &Roll::Check { adv, dc, modifier, num } => {
+                for i in 1..=num {
+                    if num > 1 {
+                        print!("{i}) ");
+                    }
+
+                    let rolls: Vec<u32> = if let Some(_) = adv {
+                        vec![rand::random_range(1..=20), rand::random_range(1..=20)]
+                    } else {
+                        vec![rand::random_range(1..=20)]
+                    };
+
+                    let res = match adv {
+                        Some(false) => unsafe {
+                            *rolls.iter().min().unwrap_unchecked()
+                        },
+                        Some(true) => unsafe {
+                            *rolls.iter().max().unwrap_unchecked()
+                        },
+                        None => rolls[0],
+                    };
+
+                    if let Some(val) = adv {
+                        let prnt_str = if val { "adv" } else { "dis" };
+                        print!("With {prnt_str}: ");
+                    }
+
+                    let val = match modifier {
+                        Some(modifier) => {
+                            print!("{} ({}{:+})", res as i32 + modifier, res, modifier);
+                            res as i32 + modifier
+                        },
+                        None => {
+                            print!("{res}");
+                            res as i32
+                        },
+                    };
+
+                    match dc {
+                        Some(dc) if dc as i32 <= val => println!("\t Pass"),
+                        Some(dc) if dc as i32 > val => println!("\t Fail"),
+                        None => println!(),
+                        _ => unsafe { unreachable_unchecked() }
+                    }
+                }
+            },
             Roll::Repeat => unsafe { unreachable_unchecked() },
         }
     }
@@ -63,6 +108,7 @@ fn main() {
     let mut prev: Option<Roll> = None;
 
     loop {
+        input.clear();
         print!("> ");
         stdout().flush().unwrap();
         match repl_loop(&mut input, &mut prev) {
@@ -82,7 +128,6 @@ fn main() {
                 println!("Improperly formatted command. Try again")
             }
         }
-        input.clear();
         println!();
     }
 }
@@ -91,7 +136,8 @@ fn repl_loop(input: &mut String, prev: &mut Option<Roll>) -> Option<Roll> {
     stdin()
         .read_line(input)
         .expect("If this don't work I can't fix it");
-    if input.len() == 0 || input.contains("rep") {
+    let input = input.trim();
+    if input.is_empty() || input.contains("rep") {
         return Some(Roll::Repeat);
     }
 
@@ -102,7 +148,7 @@ fn repl_loop(input: &mut String, prev: &mut Option<Roll>) -> Option<Roll> {
         let mut adv = None;
         let mut dc = None;
         let mut modifier = None;
-        let mut num = None;
+        let mut num = 1;
 
         for arg in in_iter {
             if arg.contains("DC") | arg.contains("dc") {
@@ -121,7 +167,9 @@ fn repl_loop(input: &mut String, prev: &mut Option<Roll>) -> Option<Roll> {
                 modifier = Some(arg.parse().ok()?);
             }
 
-            num = arg.parse().ok();
+            if let Ok(val) = arg.parse() {
+                num = val;
+            }
         }
 
         let roll = Roll::Check {
